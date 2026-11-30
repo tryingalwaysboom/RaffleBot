@@ -228,10 +228,6 @@ export function boostButton(raffle: Raffle & { id?: string }, language: string) 
         text: loc('boost_button', language),
         callback_data: `b~${raffle.id}`,
       },
-      {
-        text: loc('autoboost_button', language),
-        url: `https://t.me/${process.env.USERNAME}?start=pass`,
-      },
     ],
   ]
 }
