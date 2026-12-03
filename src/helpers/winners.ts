@@ -124,6 +124,16 @@ async function ranking(chatId?: number) {
     ])
     giveaways = (t[0] && t[0].n) || 0
   }
+  // Only payments after the last reset count (global ranking: the most recent reset of any chat)
+  let since: Date | undefined
+  if (chatId) {
+    const c: any = await ChatModel.findOne({ chatId }).select('rankResetAt')
+    since = c && c.rankResetAt
+  } else {
+    const c: any = await ChatModel.findOne({ rankResetAt: { $exists: true } }).sort({ rankResetAt: -1 }).select('rankResetAt')
+    since = c && c.rankResetAt
+  }
+  const sinceMatch: any = since ? { createdAt: { $gte: since } } : {}
   const ids = Array.from(wins.keys())
   const boosts = new Map<number, number>()
   if (ids.length) {
@@ -138,6 +148,7 @@ async function ranking(chatId?: number) {
     }
     const stars: any[] = await PaymentModel.find({
       ...scope,
+      ...sinceMatch,
       status: 'applied',
       userId: { $in: ids },
       raffleId: { $ne: 'topup' },
@@ -145,6 +156,7 @@ async function ranking(chatId?: number) {
     for (const p of stars) add(p.userId, p.boosts || 1)
     const usdt: any[] = await CryptoOrderModel.find({
       ...scope,
+      ...sinceMatch,
       status: 'paid',
       userId: { $in: ids },
       raffleId: { $ne: 'topup' },
@@ -153,6 +165,7 @@ async function ranking(chatId?: number) {
     const spends: any[] = await CreditTxModel.find({
       type: 'spend',
       userId: { $in: ids },
+      ...sinceMatch,
       ...spendScope,
     }).select('userId delta')
     for (const t of spends) add(t.userId, -t.delta)
@@ -251,6 +264,73 @@ export async function updateHallOfFame(telegram: any, chatId: number) {
 export function setupWinners(bot: Telegraf<ContextMessageUpdate>) {
   // Count the giveaways already finished (once, in the background)
   backfillWins()
+  // /resetranking: group admin resets the ranking of that chat; the owner (private chat) resets all chats
+  bot.command('resetranking', async (ctx) => {
+    try {
+      const isOwner = !!ctx.from && ctx.from.id === parseInt(process.env.ADMIN, 10)
+      const priv = ctx.chat.type === 'private'
+      if (priv && !isOwner) return
+      if (!priv && !(await checkIfAdmin(ctx, false))) return
+      const target = priv ? 0 : ctx.chat.id
+      return ctx.replyWithHTML(
+        priv
+          ? '⚠️ <b>Reset the ranking of ALL chats?</b>\n\nWins and boosts go back to zero. This cannot be undone.'
+          : '⚠️ <b>Reset the ranking of this chat?</b>\n\nWins and boosts go back to zero. This cannot be undone.',
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '✅ Reset', callback_data: `rr~y~${target}` },
+                { text: '❌ Cancel', callback_data: 'rr~n' },
+              ],
+            ],
+          },
+        } as any
+      )
+    } catch (err) {
+      console.error(err)
+    }
+  })
+
+  bot.action('rr~n', async (ctx) => {
+    try {
+      await ctx.answerCbQuery()
+      await ctx.deleteMessage()
+    } catch {
+      // ignore
+    }
+  })
+
+  bot.action(/^rr~y~(-?\d+)$/, async (ctx) => {
+    try {
+      const target = parseInt(ctx.match[1], 10)
+      const isOwner = ctx.from.id === parseInt(process.env.ADMIN, 10)
+      let allowed = isOwner
+      if (!allowed && target !== 0) {
+        const m: any = await ctx.telegram.getChatMember(target, ctx.from.id)
+        allowed = m && (m.status === 'creator' || m.status === 'administrator')
+      }
+      if (!allowed) return ctx.answerCbQuery('Only admins can do this', true)
+      await ctx.answerCbQuery()
+      const now = new Date()
+      if (target === 0) {
+        await WinCountModel.deleteMany({ userId: { $gt: 0 } })
+        await ChatModel.updateMany({}, { $set: { giveawaysDone: 0, rankResetAt: now } })
+      } else {
+        await WinCountModel.deleteMany({ chatId: target, userId: { $gt: 0 } })
+        await ChatModel.updateOne({ chatId: target }, { $set: { giveawaysDone: 0, rankResetAt: now } }, { upsert: true })
+      }
+      await ctx.editMessageText('✅ Ranking reset. It starts again from zero.')
+      if (target !== 0) await updateHallOfFame(ctx.telegram, target)
+      else {
+        const chats: any[] = await ChatModel.find({ hofMessageId: { $exists: true, $ne: null } } as any).select('chatId')
+        for (const c of chats) await updateHallOfFame(ctx.telegram, c.chatId)
+      }
+    } catch (err) {
+      console.error(err)
+    }
+  })
+
   bot.command('winners', async (ctx) => {
     try {
       if (ctx.chat.type === 'private') {
