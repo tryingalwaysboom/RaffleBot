@@ -176,7 +176,15 @@ async function ranking(chatId?: number) {
   return { list: list.slice(0, TOP), giveaways, winners: ids.length }
 }
 
+/** Boosts are shown in the ranking only while the chat has Boosts on (all chats together: always) */
+async function boostOn(chatId?: number) {
+  if (!chatId) return true
+  const c: any = await ChatModel.findOne({ chatId }).select('boost')
+  return !!(c && c.boost)
+}
+
 async function hallText(telegram: any, chatId?: number) {
+  const on = await boostOn(chatId)
   const r = await ranking(chatId)
   if (!r.list.length) {
     return '🏆 <b>Top 10 winners</b>\n\nThe first winner will appear here after the next draw.'
@@ -188,17 +196,18 @@ async function hallText(telegram: any, chatId?: number) {
     const medal = i < 3 ? MEDALS[i] : `${i + 1}.`
     const w = `${u.wins} ${u.wins === 1 ? 'win' : 'wins'}`
     const b = `${u.boosts} ${u.boosts === 1 ? 'boost' : 'boosts'}`
-    lines.push(`${medal} <b>${name}</b> · ${w} · ${b}`)
+    lines.push(`${medal} <b>${name}</b> · ${w}${on ? ` · ${b}` : ''}`)
   }
   return (
     `🏆 <b>Top 10 winners</b> · all time\n\n${lines.join('\n')}\n\n` +
     `📊 ${r.giveaways} ${r.giveaways === 1 ? 'giveaway' : 'giveaways'} · ${r.winners} ${r.winners === 1 ? 'winner' : 'winners'}\n\n` +
-    `🚀 Boost your next giveaway and climb the ranking!`
+    (on ? `🚀 Boost your next giveaway and climb the ranking!` : `🍀 Join the next giveaway and climb the ranking!`)
   )
 }
 
 /** "Buy Boosts" button under the ranking: opens the recharge screen in the bot's private chat */
-function hallButtons() {
+async function hallButtons(chatId?: number) {
+  if (!(await boostOn(chatId))) return undefined
   return {
     inline_keyboard: [[{ text: '🚀 Buy Boosts', url: `https://t.me/${process.env.USERNAME}?start=recharge` }]],
   }
@@ -209,7 +218,7 @@ async function createHallOfFame(telegram: any, chat: any, chatId: number) {
   const sent = await telegram.sendMessage(chatId, await hallText(telegram, chatId), {
     parse_mode: 'HTML',
     disable_web_page_preview: true,
-    reply_markup: hallButtons(),
+    reply_markup: await hallButtons(chatId),
   })
   chat.hofMessageId = sent.message_id
   await chat.save()
@@ -236,7 +245,7 @@ export async function updateHallOfFame(telegram: any, chatId: number) {
         await telegram.editMessageText(chatId, chat.hofMessageId, undefined, await hallText(telegram, chatId), {
           parse_mode: 'HTML',
           disable_web_page_preview: true,
-    reply_markup: hallButtons(),
+    reply_markup: await hallButtons(chatId),
         })
         return
       } catch (err) {
@@ -334,13 +343,13 @@ export function setupWinners(bot: Telegraf<ContextMessageUpdate>) {
   bot.command('winners', async (ctx) => {
     try {
       if (ctx.chat.type === 'private') {
-        return ctx.replyWithHTML(await hallText(ctx.telegram), { disable_web_page_preview: true, reply_markup: hallButtons() } as any)
+        return ctx.replyWithHTML(await hallText(ctx.telegram), { disable_web_page_preview: true, reply_markup: await hallButtons() } as any)
       }
       const chatId = ctx.chat.id
       const isAdmin = await checkIfAdmin(ctx, false)
       const text = await hallText(ctx.telegram, chatId)
       if (!isAdmin) {
-        return ctx.replyWithHTML(text, { disable_web_page_preview: true, reply_markup: hallButtons() } as any)
+        return ctx.replyWithHTML(text, { disable_web_page_preview: true, reply_markup: await hallButtons(chatId) } as any)
       }
       const chat = await findChat(chatId)
       const upToDate = '✅ The pinned ranking is up to date. It updates itself after every draw.'
@@ -349,7 +358,7 @@ export function setupWinners(bot: Telegraf<ContextMessageUpdate>) {
           await ctx.telegram.editMessageText(chatId, chat.hofMessageId, undefined, text, {
             parse_mode: 'HTML',
             disable_web_page_preview: true,
-    reply_markup: hallButtons(),
+    reply_markup: await hallButtons(chatId),
           })
           return ctx.reply(upToDate)
         } catch (err) {
@@ -358,7 +367,7 @@ export function setupWinners(bot: Telegraf<ContextMessageUpdate>) {
           // Deleted or missing: create a new one below
         }
       }
-      const sent = await ctx.replyWithHTML(text, { disable_web_page_preview: true, reply_markup: hallButtons() } as any)
+      const sent = await ctx.replyWithHTML(text, { disable_web_page_preview: true, reply_markup: await hallButtons(chatId) } as any)
       chat.hofMessageId = sent.message_id
       await chat.save()
       try {
